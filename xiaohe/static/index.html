@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="小荷助手，本地优先的企业 AI 工作台。">
+  <title>小荷助手 · 企业 AI 工作台</title>
+  <link rel="icon" type="image/svg+xml" href="/static/logo.svg">
+  <link rel="stylesheet" href="/static/app.css">
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <a href="#main" class="skip">跳到正文</a>
+  <div class="shell">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="#home"><img src="/static/logo.svg" alt="" width="30" height="30"><span>小荷助手</span><small>工作平台</small></a>
+      <nav aria-label="主导航" id="navigation"></nav>
+      <div class="sidefoot"><span class="side-safe" aria-hidden="true"></span><div>本地工作环境<small>只在此设备保存任务记录</small></div></div>
+    </aside>
+    <div class="stage">
+      <header class="topbar">
+        <button class="mobile-menu" id="menu" aria-label="展开导航" aria-controls="sidebar" aria-expanded="false">☰</button>
+        <label class="workspace-pick"><span>当前工作空间</span><select id="workspace" aria-label="当前工作空间"><option>加载中…</option></select></label>
+        <form class="global-search" id="globalSearch" role="search"><span id="searchGlyph"></span><input name="q" placeholder="搜索任务或知识…" aria-label="搜索任务或知识" maxlength="150" required><kbd>⌘ K</kbd></form>
+        <div class="status-pills"><span class="pill" id="connection">连接中</span><a class="pill model-status" id="modelStatus" href="#models">模型中心</a></div>
+        <button id="approvalShortcut" class="icon-button" aria-label="查看待审批任务"></button>
+      </header>
+      <main id="main" tabindex="-1" aria-busy="true"><p class="loading">正在连接本地运行时…</p></main>
+    </div>
+  </div>
+  <div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>

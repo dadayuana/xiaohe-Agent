@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="小荷助手">
+ <defs>
+   <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#7ab8ff"/><stop offset="1" stop-color="#2f91f5"/></linearGradient>
+   <linearGradient id="royal" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#2b7bff"/><stop offset="1" stop-color="#0258df"/></linearGradient>
+ </defs>
+ <path fill="url(#sky)" d="M32 5c9 8 16 20 16 31 0 9-5 18-16 21-11-3-16-12-16-21 0-11 7-23 16-31Z"/>
+ <path fill="#4a9df8" d="M2 24c16-1 29 6 31 28l-3 6C10 57 0 43 2 24Z"/>
+ <path fill="url(#royal)" d="M62 24c-16-1-29 6-31 28l3 6C54 57 64 43 62 24Z"/>
+ <path fill="none" stroke="#d5e9ff" stroke-linecap="round" stroke-opacity=".8" d="M30 56c-9-5-14-15-14-24m16 25c-2-8 0-16 5-23"/>
+</svg>
