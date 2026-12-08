@@ -1,29 +1,28 @@
-<div align="center">
-  <img src="docs/banner.svg" alt="小荷助手 · 企业级本地 Agent 工作平台" width="100%">
-  <p><b>本地资料进，本地任务跑，审批后的成果可以带走。</b></p>
-  <p><a href="#快速安装">快速安装</a> · <a href="#操作指引">操作指引</a> · <a href="docs/acceptance.md">测试与能力边界</a> · <a href="mailto:3049436875@qq.com">联系维护者</a></p>
-</div>
+# 小荷助手 · 网页版
 
-## 工作台预览
+在浏览器里对话、检索本地资料、从 PDF 回填 Excel，审阅后直接下载文件。后端由 Python、FastAPI、LangGraph 和 SQLite 驱动，无需安装桌面客户端。
 
-![小荷助手工作台，使用验收示例数据](docs/workbench.png)
+[快速启动](#快速启动) · [使用指引](#使用指引) · [测试与能力边界](docs/acceptance.md) · [反馈问题](https://github.com/dadayuana/xiaohe-Agent/issues)
 
-## 现在可以做什么
+## 工作台
 
-| 场景 | 实际流程 |
+![小荷助手网页工作台，截图使用测试资料](docs/workbench.png)
+
+| 场景 | 可以怎么用 |
 | --- | --- |
-| 本地资料问答 | 新建工作空间 → 导入文档 → 检索原文 → 查看带来源的摘录，或选择本机模型生成回答 |
-| 报告交付 | 创建报告任务 → 查看计划与生成内容 → 人工批准或拒绝 → 下载 Markdown；重启后仍可处理待审批任务 |
-| 周期工作流 | 设置本地定时流程 → 到期生成证据复核任务 → 在安全中心批准成果写入；关闭应用后停止运行 |
-| 专家与能力管理 | 配置专家指引、查看技能和连接器、登记受限声明式扩展；第三方代码不会被执行 |
+| 资料问答 | 在工作空间导入资料，按内容检索，用带来源的证据回答 |
+| 文件交付 | 报告批准后下载 Markdown；扫描 PDF 回填原 Excel 副本，可另下载核对记录 |
+| 专家与技能 | 输入框点「+」引用专家或技能，直接随消息调用 |
+| 自动化 | 创建本机周期任务，审阅到期生成的结果；服务停止时不运行 |
 
-默认不联网推理。没有模型时，**本地证据模式**会查询和摘录资料，不把摘录说成大模型答案。应用使用 Python、LangGraph、FastAPI、SQLite，桌面外壳使用 Tauri 2 / Rust。
+未配置模型时，可用本地证据模式查找并摘录资料。摘录不是模型生成的回答。
 
-## 快速安装
+## 快速启动
 
-### macOS / Linux：本地网页工作台
+准备 Git 和 Python 3.12；首次安装依赖需联网。
 
-需要 Git 与 **Python 3.12**，首次安装依赖需要联网。
+<details open>
+<summary><strong>Linux / macOS</strong></summary>
 
 ```bash
 git clone https://github.com/dadayuana/xiaohe-Agent.git
@@ -33,33 +32,52 @@ python3.12 -m venv .venv
 .venv/bin/python -m xiaohe
 ```
 
-在本机打开终端打印的完整启动链接。链接含会话凭据，请勿转发。关闭前可以用 Ctrl+C 停止服务。默认监听 `127.0.0.1:8765`，数据保存在 `~/.xiaohe-agent`；可通过 `XIAOHE_PORT`、`XIAOHE_DATA_DIR` 修改。不要将本地服务经反向代理暴露到互联网。
+</details>
 
-### macOS：Tauri 桌面源代码运行
+<details>
+<summary><strong>Windows PowerShell</strong></summary>
 
-安装 [Tauri macOS 前置依赖](https://v2.tauri.app/start/prerequisites/) 和 Python 3.12。完成上面的 Python 依赖安装后，停止手动启动的网页工作台，再按[桌面端手册](desktop/README.md)启动。桌面端由本机 Rust 外壳管理本地 Python 进程；这里提供源代码启动方式，不是已签名或公证的 DMG。
+```powershell
+git clone https://github.com/dadayuana/xiaohe-Agent.git
+cd xiaohe-Agent
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m xiaohe
+```
 
-### 可选：使用本机 Ollama / llama.cpp
+</details>
 
-- Ollama：按 [官方快速入门](https://docs.ollama.com/quickstart)安装，下载适合硬件的本地模型并启动服务器。默认连接 `http://127.0.0.1:11434`；在「模型中心」刷新后选择已安装的模型。
-- llama.cpp：启动本机 `llama-server` 后，以 `XIAOHE_MODEL_PROVIDER=llamacpp XIAOHE_MODEL_URL=http://127.0.0.1:8080 .venv/bin/python -m xiaohe` 启动。仅支持主动配置的本机监听地址，不回退到外部云模型。
+把终端打印的完整启动链接复制到本机浏览器。链接包含一次性启动凭据，请勿转发。默认只监听本机 `127.0.0.1:8765`，按 **Ctrl+C** 停止。不支持直接公开部署，不要通过反向代理把服务暴露到公网。
 
-## 操作指引
+数据默认保存在用户目录下的 `.xiaohe-agent`。可用 `XIAOHE_PORT` 修改端口、用 `XIAOHE_DATA_DIR` 移动数据目录。先停止服务，再备份整个目录，不要把用户数据或凭据提交到 Git。
 
-1. 打开「工作空间」，创建一个项目。后续导入和任务都选同一个工作空间。
-2. 打开「知识中心」，导入带文字层的 PDF 或 UTF-8 的 TXT、Markdown、CSV、JSON。输入原文里的关键词，先验证能搜到，再发起任务。
-3. 在「工作台」或「AI 对话」选择模型、专家和任务类型。先试「根据费用说明，列出差旅报销上限」；离线模式会展示命中的原文和来源。
-4. 选「报告」或「工作流」运行。生成预览后在任务详情批准，再下载 Markdown。拒绝或取消不会生成文件。
-5. 在「安全中心」检查审批及审计记录；在「自动化中心」创建或停用周期任务。调度仅在运行时在线时执行。
-6. 关闭应用后备份整个数据目录，包含业务库、LangGraph 检查点和成果。不要同步正在写入的 SQLite 文件，也不要把数据目录提交到 Git。
+## 使用指引
 
-## 测试与贡献
+1. **建工作空间。** 为一项工作建立一个空间，避免检索时混入其他项目的资料。
+2. **导入资料。** 在「知识中心」选择刚才的工作空间，把资料导入并确认可以检索。
+3. **发起对话。** 点输入框「+」选附件、专家或技能，也可直接拖文件。Enter 发送，Shift+Enter 换行；模型回答时可以暂停或把后续消息加入队列。
+4. **回填表格。** 上传一份原始 XLSX 和至少一份 PDF，点「+ → PDF 回填 Excel」，或提出回填请求。在结果中批准后下载表格副本及来源核对记录，不用从聊天框复制。
+5. **查看记录。** 在「安全中心」查看审批与审计，在「自动化」管理周期任务。
+
+### 扫描件需要本机 OCR
+
+文字 PDF 不需要额外组件。扫描 PDF 需要系统能找到 `pdftoppm`（Poppler）和 `tesseract`，简体中文另装 `chi_sim` 语言包。例如 Ubuntu：`sudo apt install poppler-utils tesseract-ocr tesseract-ocr-chi-sim`。表格建议使用「字段名｜值」双列表单，或有明确编号／名称首列的表格。无法核对或原文冲突的字段留空，不改原文件。每份聊天附件最多 25 MB，每轮最多 8 份；可保存不支持解析的文件，但系统不会尝试执行它，也不会假装读出了内容。
+
+### 可选：配置模型
+
+- [Ollama](https://docs.ollama.com/quickstart)：安装并启动已下载的本机模型，默认地址 `http://127.0.0.1:11434`。到「模型中心」刷新后选择模型。
+- [llama.cpp](https://github.com/ggml-org/llama.cpp)：启动本机 `llama-server`，再用环境变量 `XIAOHE_MODEL_PROVIDER=llamacpp` 和 `XIAOHE_MODEL_URL=http://127.0.0.1:8080` 启动小荷。默认不把任务交给外部模型。
+- OpenAI 兼容网关：启动前设置 `XIAOHE_MODEL_PROVIDER=openai`、`XIAOHE_MODEL_URL`（HTTPS 根地址或以 `/v1` 结尾）和 `XIAOHE_MODEL_API_KEY`。在浏览器明确选择模型后才使用该网关。普通对话会发送本轮附件的提取文字和同模型的必要上下文；不会自动向网关发送整个知识库。不要将密钥写入仓库。表格 OCR 与回填只在本机执行，可设置 `XIAOHE_OFFICE_MODEL=1` 允许本机 Ollama 或 llama.cpp 辅助提出字段建议，最终仍以原文核对为准。
+- `XIAOHE_OUTPUT_TOKENS` 用于设置请求的输出预算（默认 4096，上限仍受模型服务约束）。支持的 DeepSeek 兼容网关可尝试 `XIAOHE_LIGHT_REASONING=1`，这不会改变服务器的推理速度。
+
+## 测试与反馈
 
 ```bash
 .venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m pip check
 .venv/bin/python -m pytest -q
 ```
 
-看[验收记录](docs/acceptance.md)区分已实测、依赖本机环境与尚未交付的部分。反馈问题请写清平台、操作步骤、预期和实测结果，日志请先脱敏。联系邮箱：**3049436875@qq.com**。
+Windows 以 `.\.venv\Scripts\python.exe` 替代上面的 Python 路径。浏览器复测命令和能力边界见[验收说明](docs/acceptance.md)。
 
-原仓库说明：小荷助手是企业级 Agent 系统。
+反馈请附操作步骤、预期和实际结果，日志需脱敏。维护者：**[3049436875@qq.com](mailto:3049436875@qq.com)**。

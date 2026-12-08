@@ -17,6 +17,8 @@ class Store:
             CREATE TABLE IF NOT EXISTS workspaces(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id), status TEXT NOT NULL, payload TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS runs_workspace ON runs(workspace_id);
+            CREATE TABLE IF NOT EXISTS run_hidden(id TEXT PRIMARY KEY REFERENCES runs(id));
+            CREATE TABLE IF NOT EXISTS attachments(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id), name TEXT NOT NULL, size INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS docs(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id), title TEXT NOT NULL, chars INTEGER NOT NULL, created_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS chunks(doc_id TEXT NOT NULL REFERENCES docs(id) ON DELETE CASCADE, n INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY(doc_id,n));
             CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(doc_id UNINDEXED, n UNINDEXED, text);

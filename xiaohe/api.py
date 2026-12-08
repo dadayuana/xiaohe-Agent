@@ -1,12 +1,15 @@
 """Same-origin loopback API. The graph never receives a write capability from a model."""
 from __future__ import annotations
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from io import BytesIO
 import hmac
 import json
 import logging
+import hashlib
+import os
 from pathlib import Path
 import re
 import secrets
@@ -24,15 +27,19 @@ from starlette.concurrency import run_in_threadpool
 
 from . import __version__
 from .engine import Engine
+from .attachments import LIMIT, read_attachment
+from .office import OfficeError
+from .providers import ConfiguredOpenAI, GenerationCancelled, ModelUnavailable, StreamInterrupted
 from .store import Store, encode
 
 LOG = logging.getLogger(__name__)
 STATIC = Path(__file__).with_name("static")
-TERMINAL = {"completed", "rejected", "cancelled", "failed"}
+TERMINAL = {"completed", "rejected", "cancelled", "failed", "incomplete"}
 EXPERTS = [{"id":"general","name":"通用助理","description":"整理本地信息、生成交付成果","instructions":"根据本地证据回答。", "version":"1.0.0","kind":"expert"},
            {"id":"reviewer","name":"文档审阅专家","description":"检查证据和引用","instructions":"区分已知与缺失信息，保留引用。","version":"1.0.0","kind":"expert"}]
 SKILLS = [{"id":"local-search","name":"本地文档检索","description":"检索当前工作空间中的导入内容","version":"1.0.0","kind":"skill"},
-          {"id":"local-report","name":"审批后生成报告","description":"生成可下载的 Markdown 报告","version":"1.0.0","kind":"skill"}]
+          {"id":"local-report","name":"审批后生成报告","description":"生成可下载的 Markdown 报告","version":"1.0.0","kind":"skill"},
+          {"id":"fill-sheet","name":"PDF 回填 Excel","description":"识别来源并填写原表副本，保留公式和格式","version":"1.0.0","kind":"skill"}]
 CONNECTORS = [{"id":"local-library","name":"工作空间资料","description":"只读取用户明确导入的资料","version":"1.0.0","kind":"connector"},
               {"id":"ollama","name":"本机 Ollama","description":"仅访问本机推理服务","version":"1.0.0","kind":"connector"}]
 
@@ -52,6 +59,9 @@ class NewRun(Input):
     model: str = Field(default="offline",min_length=1,max_length=120,pattern=r"^[A-Za-z0-9][A-Za-z0-9./:_-]*$")
     expert_id: str = "general"
     parent_id: str | None = None
+    stream: bool = False
+    skill_id: str | None = Field(default=None, max_length=96)
+    attachment_ids: list[str] = Field(default_factory=list, max_length=8)
 
 class Approval(Input):
     approve: bool
@@ -82,6 +92,12 @@ def create_app(data_dir, token=None):
     store = Store(data_dir)
     lock = RLock()
     engine = Engine(store.root)
+    jobs = {}
+    executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="xiaohe-run")
+    files_root = store.root / "attachments"
+    files_root.mkdir(exist_ok=True, mode=0o700)
+    if files_root.is_symlink():
+        raise ValueError("附件目录不安全")
     base_catalog = {x["id"]:x for x in EXPERTS+SKILLS+CONNECTORS}
 
     def audit(db, action, run_id=None, **detail):
@@ -145,29 +161,107 @@ def create_app(data_dir, token=None):
     def new_run(body, automation_id=None):
         workspace_id(body.workspace_id)
         expert = lookup(body.expert_id,"expert")
+        skill = lookup(body.skill_id,"skill") if body.skill_id else None
+        action = (skill.get("operation") or skill["id"]) if skill else None
+        parent = body.parent_id
         history = []
-        current = body.parent_id
-        while current and len(history)<12:
-            previous = record(current)
+        files = []
+        provider = engine.provider
+        scope = hashlib.sha256(repr((type(provider).__name__, provider.host, provider.port)).encode()).hexdigest()
+        for id in dict.fromkeys(body.attachment_ids):
+            rows = store.rows("SELECT id,workspace_id,name,size FROM attachments WHERE id=?", (id,))
+            if not rows or rows[0]["workspace_id"] != body.workspace_id:
+                raise HTTPException(404,"附件不在当前工作空间")
+            files.append({k:rows[0][k] for k in ("id","name","size")})
+        xlsx = sum(Path(f["name"]).suffix.lower() == ".xlsx" for f in files)
+        pdfs = sum(Path(f["name"]).suffix.lower() == ".pdf" for f in files)
+        explicit_fill = re.search(r"填(?:写|入|到|回|充|表)|回填|录入|表格.{0,10}字段|字段.{0,10}表格|populate|fill", body.prompt, re.I)
+        negate_fill = re.search(r"(?:不用|不必|不要|无需|先不).{0,4}(?:填|录入)", body.prompt)
+        kind = body.kind
+        if action == "fill-sheet" or (xlsx and pdfs and explicit_fill and not negate_fill):
+            if xlsx != 1 or not pdfs:
+                raise HTTPException(422,"表格回填需要一份 XLSX 和至少一份 PDF")
+            kind = "fill-sheet"
+        elif action == "local-report":
+            kind = "report"
+        while parent and len(history) < 12:
+            previous = record(parent)
             if previous["workspace_id"] != body.workspace_id:
                 raise HTTPException(403,"不能引用其他工作空间的会话")
-            if previous["status"] != "completed" or previous["kind"] != "chat" or body.kind != "chat":
-                raise HTTPException(409,"只能继续已完成的对话")
-            history[0:0] = [{"role":"user","content":previous["prompt"]},{"role":"assistant","content":previous.get("answer","")}]
-            current = previous.get("parent_id")
-        run = body.model_dump() | {"id":uuid4().hex,"status":"running","created_at":stamp(),
-            "answer":"","plan":[],"citations":[],"artifact":None,"automation_id":automation_id}
-        save(run,"run.started")
-        try:
-            evidence = search_docs(body.workspace_id,body.prompt)
-            engine_run = run | {"history":history}
-            result = engine.invoke(engine_run,evidence,expert)
-            run.update(result)
-        except Exception as error:
-            LOG.warning("Task execution failed: %s",type(error).__name__)
-            run.update(status="failed",error="本次任务执行失败，请检查模型服务或本地运行日志。")
-        save(run, f'run.{run["status"]}')
-        return run
+            if previous["status"] not in {"completed","cancelled","incomplete"} or previous["kind"] != "chat" or kind != "chat":
+                break
+            if (body.model != previous.get("model") or
+                    (isinstance(provider, ConfiguredOpenAI) and previous.get("model_scope") != scope)):
+                break
+            history[0:0] = [{"role":"user","content":previous["prompt"]}]
+            if previous.get("answer"):
+                history.insert(1, {"role":"assistant","content":previous["answer"]})
+            parent = previous.get("parent_id")
+        run = body.model_dump(exclude={"attachment_ids"}) | {"id":uuid4().hex,"status":"running","created_at":stamp(),
+            "answer":"","plan":[],"citations":[],"artifact":None,"automation_id":automation_id,
+            "kind":kind,"attachments":files,"model_scope":scope}
+        live={"events":[],"parts":[],"cancelled":False}
+        def emit(part):
+            with lock:
+                if live["cancelled"]:
+                    raise GenerationCancelled()
+                live["events"].append(part)
+                live["parts"].append(part)
+        def execute():
+            try:
+                if live["cancelled"]:
+                    return run
+                evidence = []
+                if kind != "fill-sheet":
+                    if files:
+                        unread = []
+                        for item in files:
+                            if live["cancelled"]:
+                                raise GenerationCancelled()
+                            try:
+                                part = read_attachment(files_root/item["id"],item["name"]).strip()
+                            except Exception:
+                                part = ""
+                            if part:
+                                evidence.append({"title":item["name"],"id":item["id"],"text":part[:12000]})
+                            else:
+                                unread.append(item["name"])
+                        if unread:
+                            run["warnings"] = ["未读取以下附件；扫描表格任务可选 PDF 回填 Excel：" + "、".join(unread)]
+                        if not evidence:
+                            raise OfficeError("这些附件没有可识别的文本。扫描 PDF 配合 XLSX 可使用「PDF 回填 Excel」。")
+                    elif not (isinstance(provider, ConfiguredOpenAI) and body.model != "offline" and action != "local-search"):
+                        evidence = search_docs(body.workspace_id,body.prompt)
+                result = engine.invoke(run | {"history":history},evidence,expert,
+                                       delivery=(emit,lambda:live["cancelled"]) if body.stream else None)
+                run.update(result)
+            except GenerationCancelled:
+                run.update(status="cancelled",answer="".join(live["parts"]))
+            except StreamInterrupted as error:
+                run.update(status="incomplete",answer="".join(live["parts"]),error=str(error))
+            except (OfficeError, ModelUnavailable) as error:
+                run.update(status="failed",error=str(error))
+            except Exception as error:
+                LOG.warning("Task execution failed: %s",type(error).__name__,exc_info=True)
+                run.update(status="failed",error="本次任务执行失败，请检查模型服务或本地运行日志。")
+            finally:
+                with lock:
+                    if not live["cancelled"]:
+                        save(run, f'run.{run["status"]}')
+                    else:
+                        (store.root/"staged"/(run["id"]+".xlsx")).unlink(missing_ok=True)
+                    jobs.pop(run["id"], None)
+            return run
+        with lock:
+            if body.stream and len(jobs)>=12:
+                raise HTTPException(429,"待处理任务过多，请稍后再试")
+            save(run,"run.started")
+            if body.stream:
+                jobs[run["id"]] = live
+                initial = run.copy()
+                executor.submit(execute)
+                return initial
+        return execute()
 
     def tick():
         now=time.time()
@@ -212,6 +306,10 @@ def create_app(data_dir, token=None):
         try:
             yield
         finally:
+            with lock:
+                for live in jobs.values():
+                    live["cancelled"] = True
+            executor.shutdown(wait=False, cancel_futures=True)
             task.cancel()
             try:
                 await task
@@ -219,6 +317,7 @@ def create_app(data_dir, token=None):
                 pass
 
     app = FastAPI(title="小荷助手",version=__version__,docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
+    app.state.engine = engine
     app.state.store = store
     app.state.tick = tick
 
@@ -244,7 +343,11 @@ def create_app(data_dir, token=None):
                 if not bearer and origin!=f"http://{host}" and request.headers.get("sec-fetch-site")!="same-origin":
                     return JSONResponse({"detail":"无法验证请求来源"},403)
                 try:
-                    if int(request.headers.get("content-length","0"))>3_100_000:
+                    upload = request.url.path == "/api/attachments"
+                    size = request.headers.get("content-length")
+                    if upload and (not size or request.headers.get("transfer-encoding")):
+                        return JSONResponse({"detail":"上传请求须带有效文件大小"},411)
+                    if int(size or "0") < 0 or int(size or "0") > (LIMIT+100_000 if upload else 3_100_000):
                         return JSONResponse({"detail":"请求体超过本地大小限制"},413)
                 except ValueError:
                     return JSONResponse({"detail":"请求体大小无效"},400)
@@ -299,8 +402,18 @@ def create_app(data_dir, token=None):
     @app.get("/api/runs")
     def runs(workspace_id:str|None=None):
         args=() if workspace_id is None else (workspace_id,)
-        clause="" if workspace_id is None else " WHERE workspace_id=?"
-        return [json.loads(row["payload"]) for row in store.rows("SELECT payload FROM runs"+clause+" ORDER BY rowid DESC LIMIT 250",args)]
+        clause="" if workspace_id is None else " AND workspace_id=?"
+        return [json.loads(row["payload"]) for row in store.rows("SELECT payload FROM runs WHERE NOT EXISTS (SELECT 1 FROM run_hidden WHERE run_hidden.id=runs.id)"+clause+" ORDER BY rowid DESC LIMIT 250",args)]
+
+    @app.delete("/api/runs/{id}", status_code=204)
+    def hide_run(id:str):
+        with lock:
+            item = record(id)
+            if item["status"] not in TERMINAL:
+                raise HTTPException(409,"请先处理或停止任务")
+            with store.db() as db:
+                db.execute("INSERT OR IGNORE INTO run_hidden VALUES (?)",(id,))
+                audit(db,"run.hidden",id)
 
     @app.post("/api/runs",status_code=201)
     def run(body:NewRun):
@@ -311,15 +424,45 @@ def create_app(data_dir, token=None):
         return record(id)
 
     @app.get("/api/runs/{id}/events")
-    def events(id:str):
+    def events(id:str,request:Request):
         record(id)
-        def stream():
-            rows=store.rows("SELECT * FROM audit WHERE run_id=? ORDER BY id",(id,))
-            for row in rows:
-                row["detail"]=json.loads(row["detail"])
-                yield f'id: {row["id"]}\ndata: {encode(row)}\n\n'
-            yield f'event: done\ndata: {encode({"status":record(id)["status"]})}\n\n'
-        return StreamingResponse(stream(),media_type="text/event-stream")
+        with lock:
+            live=jobs.get(id)
+        elapsed_id=request.headers.get("last-event-id","0")
+        offset=int(elapsed_id) if re.fullmatch(r"[0-9]{1,8}",elapsed_id) else 0
+        async def stream():
+            cursor=offset
+            if live is None and not offset:
+                rows=store.rows("SELECT * FROM audit WHERE run_id=? ORDER BY id",(id,))
+                for row in rows:
+                    row["detail"]=json.loads(row["detail"])
+                    yield f'data: {encode(row)}\n\n'
+            ping=time.monotonic()
+            while True:
+                if live:
+                    with lock:
+                        lines=live["events"][cursor:]
+                    if lines:
+                        cursor+=len(lines)
+                        yield f'id: {cursor}\nevent: delta\ndata: {encode({"text":"".join(lines)})}\n\n'
+                status=await run_in_threadpool(lambda:record(id)["status"])
+                if status!="running":
+                    if live:
+                        with lock:
+                            tail=live["events"][cursor:]
+                        if tail:
+                            cursor+=len(tail)
+                            yield f'id: {cursor}\nevent: delta\ndata: {encode({"text":"".join(tail)})}\n\n'
+                    yield f'event: done\ndata: {encode({"status":status})}\n\n'
+                    break
+                if time.monotonic()-ping>=8:
+                    yield ": waiting\n\n"
+                    ping=time.monotonic()
+                if await request.is_disconnected():
+                    break
+                await asyncio.sleep(.075)
+        return StreamingResponse(stream(),media_type="text/event-stream",
+                                 headers={"X-Accel-Buffering":"no","Cache-Control":"no-cache"})
 
     @app.post("/api/runs/{id}/approval")
     def approval(id:str,body:Approval):
@@ -341,6 +484,8 @@ def create_app(data_dir, token=None):
                 raise HTTPException(503,"暂时无法恢复任务，请检查本地服务后重试") from None
             run.update(result,decision=body.approve)
             save(run,f'run.{run["status"]}')
+            if run.get("kind")=="fill-sheet":
+                (store.root/"staged"/(id+".xlsx")).unlink(missing_ok=True)
             return run
 
     @app.post("/api/runs/{id}/cancel")
@@ -349,9 +494,16 @@ def create_app(data_dir, token=None):
             run=record(id)
             if run["status"]=="cancelled":
                 return run
+            if run["status"]=="running" and id in jobs:
+                live=jobs[id]
+                live["cancelled"]=True
+                run.update(status="cancelled",answer="".join(live["parts"]))
+                save(run,"run.cancelled")
+                return run
             if run["status"]!="waiting_approval" or run.get("decision") is not None:
                 raise HTTPException(409,"只能取消尚未作出决定的待审批任务")
             run.update(status="cancelled")
+            (store.root/"staged"/(id+".xlsx")).unlink(missing_ok=True)
             save(run,"run.cancelled")
             return run
 
@@ -364,7 +516,43 @@ def create_app(data_dir, token=None):
         path=(store.root/item["path"]).resolve()
         if not path.is_relative_to(store.root/"artifacts") or not path.is_file():
             raise HTTPException(404,"成果文件不可用")
-        return FileResponse(path,filename=item["name"],media_type="text/markdown")
+        media = ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                 if item.get("type")=="xlsx" else "text/markdown")
+        return FileResponse(path,filename=item["name"],media_type=media)
+
+    @app.get("/api/runs/{id}/artifact/audit")
+    def artifact_audit(id:str):
+        item = record(id)
+        artifact = item.get("artifact") or {}
+        if item["status"]!="completed" or not artifact.get("audit"):
+            raise HTTPException(404,"没有可下载的核对记录")
+        return JSONResponse(artifact["audit"],headers={"Content-Disposition":f'attachment; filename="{id}-sources.json"'})
+
+    @app.post("/api/attachments",status_code=201)
+    def upload_attachment(workspace_id_:str=Form(alias="workspace_id"),file:UploadFile=File()):
+        wid=workspace_id(workspace_id_)
+        name=(file.filename or "").replace(chr(92),"/").rsplit("/",1)[-1]
+        if not (1<=len(name)<=200) or name in {".",".."} or any(ord(c)<32 for c in name):
+            raise HTTPException(422,"文件名无效")
+        id=uuid4().hex
+        target=files_root/id
+        size=0
+        try:
+            with os.fdopen(os.open(target,os.O_CREAT|os.O_WRONLY|os.O_EXCL,0o600),"wb") as output:
+                for chunk in iter(lambda:file.file.read(1024*1024),b""):
+                    size += len(chunk)
+                    if size>LIMIT:
+                        raise HTTPException(413,"每份附件上限为 25 MB")
+                    output.write(chunk)
+            if not size:
+                raise HTTPException(422,"不能上传空文件")
+            with store.db() as db:
+                db.execute("INSERT INTO attachments VALUES (?,?,?,?)",(id,wid,name,size))
+                audit(db,"attachment.saved",workspace_id=wid,attachment_id=id,size=size)
+        except Exception:
+            target.unlink(missing_ok=True)
+            raise
+        return {"id":id,"name":name,"title":name,"size":size}
 
     @app.get("/api/documents")
     def docs(workspace_id:str|None=None):
@@ -446,10 +634,10 @@ def create_app(data_dir, token=None):
     def models():
         result=[{"id":"offline","name":"本地证据模式","provider":"builtin","status":"ready"}]
         try:
-            provider="llamacpp" if type(engine.provider).__name__=="LlamaCpp" else "ollama"
+            provider={ "ConfiguredOpenAI":"openai","LlamaCpp":"llamacpp" }.get(type(engine.provider).__name__,"ollama")
             for name in engine.models()[:100]:
                 if name!="offline" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./:_-]{0,119}",name):
-                    result.append({"id":name,"name":name,"provider":provider,"status":"ready"})
+                    result.append({"id":name,"name":name,"provider":provider,"status":"ready","remote":provider=="openai"})
         except Exception as error:
             LOG.debug("Local model discovery: %s",type(error).__name__)
         return result
